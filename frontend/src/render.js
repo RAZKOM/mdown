@@ -6,7 +6,7 @@ import frontMatter from "markdown-it-front-matter";
 import DOMPurify from "dompurify";
 import math from "./math.js";
 import alerts from "./alerts.js";
-import { showError, disposeAll } from "./blocks/lazy.js";
+import { showError, disposeAll, theme, printing } from "./blocks/lazy.js";
 import { isModelUrl } from "./blocks/model.js";
 
 // Stamps each block with the source line it starts on (data-line, 0-based), so the preview can
@@ -19,11 +19,15 @@ function sourceLines(md) {
   });
 }
 
+// Heading ids the way GitHub makes them (punctuation dropped, spaces to hyphens), so a README's
+// own table of contents works here too.
+const slugify = (s) => s.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "").replace(/ /g, "-");
+
 const md = new MarkdownIt({ html: true, linkify: true, typographer: false })
   .use(math)
   .use(footnote)
   .use(taskLists, { enabled: false })
-  .use(anchor, { tabIndex: false })
+  .use(anchor, { tabIndex: false, slugify })
   .use(frontMatter, () => {})
   .use(alerts)
   .use(sourceLines);
@@ -54,7 +58,34 @@ export function assetUrl(src) {
   return (up ? `/up/${up}/` : "/a/") + parts.join("/");
 }
 
+// srcset is "url descriptor, url descriptor, ..."; only the URLs change.
+function rewriteSrcset(srcset) {
+  const out = [];
+  for (const [, url, descriptor] of srcset.matchAll(/([^\s,](?:\S*[^\s,])?)(?:\s+([^,]*))?/g)) {
+    out.push(descriptor?.trim() ? assetUrl(url) + " " + descriptor.trim() : assetUrl(url));
+  }
+  return out.join(", ");
+}
+
+// A <picture> that switches on the OS colour scheme (the usual way a README shows a light or
+// a dark image) follows the app's theme instead, and paper always gets the light one.
+const sourceMedia = new WeakMap();
+export function themePictures() {
+  const forced = printing.on ? "light" : theme.mode === "system" ? null : theme.mode;
+  for (const source of document.querySelectorAll("picture > source[media]")) {
+    if (!sourceMedia.has(source)) sourceMedia.set(source, source.media);
+    const media = sourceMedia.get(source);
+    const scheme = /prefers-color-scheme:\s*(dark|light)/i.exec(media)?.[1].toLowerCase();
+    if (scheme) source.media = !forced ? media : scheme === forced ? "all" : "not all";
+  }
+}
+
 function rewriteAssets(el) {
+  // <picture><source srcset="./hero-dark.svg"> would otherwise be fetched from the app's own
+  // origin, where there is no such file, and the picture shows as a broken image.
+  for (const node of el.querySelectorAll("img[srcset], source[srcset]")) {
+    node.setAttribute("srcset", rewriteSrcset(node.getAttribute("srcset")));
+  }
   for (const img of el.querySelectorAll("img[src]")) {
     const url = assetUrl(img.getAttribute("src"));
     if (isModelUrl(url)) {
@@ -68,7 +99,8 @@ function rewriteAssets(el) {
       img.replaceWith(box);
     } else {
       img.src = url;
-      img.loading = "lazy";
+      // A themed <picture> may have to swap its image right before printing, so it loads up front.
+      img.loading = img.closest("picture") ? "eager" : "lazy";
     }
   }
 }
@@ -92,6 +124,7 @@ export async function renderInto(root, text, scroll) {
     code.removeAttribute("data-line");
   }
   rewriteAssets(root);
+  themePictures();
   scroll.set(y);
   await hydrate(root, gen);
   if (gen === generation) {
@@ -126,6 +159,7 @@ function hydrate(root, gen) {
 }
 
 export async function rethemeAll() {
+  themePictures();
   const jobs = [];
   if (document.querySelector("figure.mermaid")) jobs.push(import("./blocks/mermaid.js").then((m) => m.rethemeMermaid()));
   if (document.querySelector("figure.chart")) jobs.push(import("./blocks/chart.js").then((m) => m.rethemeCharts()));

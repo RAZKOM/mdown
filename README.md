@@ -48,7 +48,7 @@ For scripts: `mdown install --context-menu`, `--default` or `--all`, with `--yes
 
 ## What it renders
 
-- **Markdown**: tables, task lists, footnotes, heading anchors, strikethrough, autolinks, front matter (hidden), and inline HTML (sanitized).
+- **Markdown**: tables, task lists, footnotes, heading anchors (the same ids GitHub gives them, so a README's own links work), strikethrough, autolinks, front matter (hidden), and inline HTML (sanitized). A `<picture>` with light and dark sources follows mdown's theme.
 - **Alerts**: GitHub's `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]` callouts.
 - **Images**: click one that's shown smaller than its real size to see it full size.
 - **Code**: syntax highlighting for 28 common languages, loaded only when a document uses them.
