@@ -105,15 +105,35 @@ function rewriteAssets(el) {
   }
 }
 
+// The page's own elements share one set of ids with the document's headings, so "## Editor" would
+// pick up the editor pane's styles and "## Dialog" would be taken for the dialog. Those few ids get
+// the prefix GitHub uses, and links to them follow.
+const OWN_IDS = new Set(["app", "banner", "editor", "preview", "content", "dialog", "toast", "find", "outline", "menu", "lightbox"]);
+function keepIdsApart(root) {
+  for (const attr of ["id", "name"]) {
+    for (const el of root.querySelectorAll(`[${attr}]`)) {
+      const value = el.getAttribute(attr);
+      if (OWN_IDS.has(value)) el.setAttribute(attr, "user-content-" + value);
+    }
+  }
+  for (const a of root.querySelectorAll('a[href^="#"]')) {
+    const id = decode(a.getAttribute("href").slice(1));
+    if (OWN_IDS.has(id)) a.setAttribute("href", "#user-content-" + id);
+  }
+}
+
 let generation = 0;
 
 // Paint the core markdown first; heavy blocks hydrate afterwards, each independently so a
 // failing block (or failing library load) never takes the rest of the page down.
-// `scroll` is { get(), set(y) } for whichever element currently scrolls the preview.
+// `scroll` is { get(), set(y), moves() } for whichever element currently scrolls the preview;
+// moves() counts the times the reader has scrolled.
 export async function renderInto(root, text, scroll) {
   const gen = ++generation;
-  const html = DOMPurify.sanitize(md.render(text), { ADD_ATTR: ["target"] });
+  // A form has nowhere to go here, and submitting one would replace the page.
+  const html = DOMPurify.sanitize(md.render(text), { ADD_ATTR: ["target"], FORBID_TAGS: ["form"] });
   const y = scroll.get();
+  const moves = scroll.moves();
   // Hold the old height until diagrams and charts are back, or the scroll position gets clamped.
   root.style.minHeight = root.offsetHeight + "px";
   disposeAll();
@@ -123,13 +143,15 @@ export async function renderInto(root, text, scroll) {
     code.parentElement.dataset.line = code.dataset.line;
     code.removeAttribute("data-line");
   }
+  keepIdsApart(root);
   rewriteAssets(root);
   themePictures();
   scroll.set(y);
   await hydrate(root, gen);
   if (gen === generation) {
     root.style.minHeight = "";
-    scroll.set(y);
+    // Diagrams can take seconds; don't pull back someone who has scrolled on in the meantime.
+    if (scroll.moves() === moves) scroll.set(y);
   }
 }
 

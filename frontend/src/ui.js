@@ -33,6 +33,10 @@ export function confirmDialog(title, body, actions) {
   const row = document.createElement("div");
   row.className = "row";
   for (const [label, fn, primary] of actions) row.appendChild(button(label, () => { el.hidden = true; fn(); }, primary));
+  // Escape is the last action, "Cancel".
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") row.lastElementChild.click();
+  });
   box.append(h, p, row);
   el.replaceChildren(box);
   el.hidden = false;

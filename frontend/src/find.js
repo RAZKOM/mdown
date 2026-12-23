@@ -15,7 +15,8 @@ let matches = []; // one array of <mark> elements per match
 let current = -1;
 let timer;
 
-const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// A line break in the source shows as a space, so any run of white space matches any other.
+const pattern = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
 
 export const findOpen = () => !!bar && !bar.hidden;
 
@@ -74,6 +75,7 @@ export function openFind(content, prefill) {
 
 export function closeFind() {
   if (!bar) return;
+  clearTimeout(timer); // a search still waiting would mark matches with the bar gone
   bar.hidden = true;
   clear();
   lastQuery = "";
@@ -84,9 +86,7 @@ export function closeFind() {
 // Search again, staying on the same match number and without scrolling.
 export function refreshFind() {
   if (!findOpen()) return;
-  const keep = current;
-  matches = [];
-  search({ keep });
+  search({ keep: current });
 }
 
 /** F3 / Shift+F3 and Ctrl/Cmd+G while the bar is open. */
@@ -132,11 +132,12 @@ function search({ fromView = false, keep = -1 } = {}) {
   lastQuery = query;
   if (!query) {
     count.textContent = "";
+    bar.classList.remove("none");
     return;
   }
   const { nodes, text } = textIndex($content);
   const found = [];
-  const re = new RegExp(escape(query), "gi");
+  const re = new RegExp(pattern(query), "gi");
   for (let m; (m = re.exec(text)) && found.length < MAX; ) found.push([m.index, m.index + m[0].length]);
 
   // Wrap from the last match back, so splitting a text node never moves an earlier match.

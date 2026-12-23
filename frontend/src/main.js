@@ -24,10 +24,16 @@ let savingText = null;
 let closeAfterSave = false;
 
 const editing = () => document.body.classList.contains("editing");
+let moves = 0; // how often the reader has scrolled, for a render that finishes later
 const scroll = {
   get: () => (editing() ? $preview.scrollTop : window.scrollY),
   set: (y) => (editing() ? ($preview.scrollTop = y) : window.scrollTo(0, y)),
+  moves: () => moves,
 };
+const SCROLL_KEYS = ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "];
+for (const type of ["wheel", "touchmove", "pointerdown"]) window.addEventListener(type, () => moves++, { capture: true, passive: true });
+window.addEventListener("keydown", (e) => { if (SCROLL_KEYS.includes(e.key) && !e.target.closest?.("#editor")) moves++; }, true);
+
 const BOM = "\uFEFF";
 async function paint(text) {
   await renderInto($content, text.startsWith(BOM) ? text.slice(1) : text, scroll);
@@ -56,7 +62,10 @@ const toDisk = (text) => (format.bom ? BOM : "") + (format.crlf ? text.replace(/
 async function fetchDoc() {
   const res = await fetch("/doc", { cache: "no-store" });
   // A file caught mid-save can be briefly missing; keep showing what we have.
-  if (!res.ok) return null;
+  if (!res.ok) {
+    if (diskText === null) unreadable(res.status === 404 ? "it isn't there any more" : await res.text());
+    return null;
+  }
   const bytes = await res.arrayBuffer();
   // res.text() would drop a byte-order mark and quietly patch invalid bytes; keep both visible.
   try {
@@ -66,6 +75,9 @@ async function fetchDoc() {
   }
 }
 
+// Nothing has been shown yet, so an empty page would look like an empty file.
+const unreadable = (why) => showBanner(`mdown can't read this file: ${why}`, [["Try again", reload]]);
+
 // Called at startup and by the Rust file watcher.
 async function reload() {
   const got = await fetchDoc();
@@ -74,6 +86,7 @@ async function reload() {
   if (diskText === null) {
     diskText = bufferText = text;
     detectFormat(text, lossy);
+    hideBanner();
     return paint(text);
   }
   if (text === diskText) return;
@@ -116,11 +129,16 @@ function syncBuffer() {
   paint(bufferText);
 }
 
+// Both ways, the part of the document at the top of the view stays there.
 async function toggleEdit() {
+  if (diskText === null) return; // never read, so saving would replace contents nobody has seen
   if (editing()) {
+    const line = editor.topLine();
     document.body.classList.remove("editing");
+    window.scrollTo(0, line === 0 ? 0 : lineTop(line, -window.scrollY));
     return;
   }
+  const line = lineAtTop();
   if (!editor) {
     const { createEditor } = await import("./editor.js");
     editor = createEditor($editor, {
@@ -131,32 +149,51 @@ async function toggleEdit() {
     window.__editor = editor; // handy for tests and debugging
   }
   document.body.classList.add("editing");
+  editor.showLine(line);
   editor.focus();
   if (format.lossy) toast("This file isn't UTF-8 text. You can edit it, but saving is turned off.", true);
 }
 
-// Keeps the preview on the part of the document the editor shows. Blocks carry the source line
-// they start on (data-line); the position between two of them is interpolated, so a long
-// paragraph or a tall diagram still scrolls smoothly.
-function followEditor({ line, lines, atTop, atEnd }) {
-  if (atTop) return ($preview.scrollTop = 0);
-  if (atEnd) return ($preview.scrollTop = $preview.scrollHeight);
-  let before = null;
-  let after = null;
-  for (const el of $content.querySelectorAll("[data-line]")) {
-    if (el.closest(".footnotes")) continue; // rendered at the end, whatever their source line
-    if (Number(el.dataset.line) <= line) before = el;
-    else {
-      after = el;
-      break;
-    }
-  }
-  const base = $preview.getBoundingClientRect().top - $preview.scrollTop;
+// Blocks carry the source line they start on (data-line). Footnotes are left out: they are rendered
+// at the end, whatever their source line.
+const lineBlocks = () => [...$content.querySelectorAll("[data-line]")].filter((el) => !el.closest(".footnotes"));
+
+// The last block for which `passed` holds and the one after it (either can be missing).
+function around(passed) {
+  const blocks = lineBlocks();
+  const i = blocks.findIndex((el) => !passed(el));
+  return i < 0 ? [blocks.at(-1), undefined] : [blocks[i - 1], blocks[i]];
+}
+
+// The source line at the top of the window while reading.
+function lineAtTop() {
+  if (window.scrollY <= 0) return 0;
+  const top = (el) => el.getBoundingClientRect().top;
+  const [before, after] = around((el) => top(el) <= 1);
+  if (!before) return 0;
+  const line = Number(before.dataset.line);
+  if (!after) return line;
+  return Math.floor(line + ((1 - top(before)) / (top(after) - top(before))) * (Number(after.dataset.line) - line));
+}
+
+// How far below `base` (where the scrolled content starts, in window coordinates) a source line is
+// shown. The position between two blocks is interpolated, so a long paragraph or a tall diagram
+// still scrolls smoothly.
+function lineTop(line, base, lines = editor.view.state.doc.lines) {
+  const [before, after] = around((el) => Number(el.dataset.line) <= line);
   const y = (el) => el.getBoundingClientRect().top - base;
   const from = before ? { line: Number(before.dataset.line), y: y(before) } : { line: 0, y: 0 };
   const to = after ? { line: Number(after.dataset.line), y: y(after) } : { line: lines, y: $content.scrollHeight };
   const t = to.line > from.line ? (line - from.line) / (to.line - from.line) : 0;
-  $preview.scrollTop = from.y + Math.min(1, Math.max(0, t)) * (to.y - from.y);
+  return from.y + Math.min(1, Math.max(0, t)) * (to.y - from.y);
+}
+
+// Keeps the preview on the part of the document the editor shows.
+function followEditor({ line, lines, atTop, atEnd }) {
+  moves++;
+  if (atTop) return ($preview.scrollTop = 0);
+  if (atEnd) return ($preview.scrollTop = $preview.scrollHeight);
+  $preview.scrollTop = lineTop(line, $preview.getBoundingClientRect().top - $preview.scrollTop, lines);
 }
 
 // Outline clicks: in edit mode the editor moves and the preview follows it.
@@ -383,15 +420,18 @@ async function printPage() {
   await preparePrint();
   send({ t: "print" });
   // The print UI is outside the page; restore once it is done, or at the latest after a minute.
+  // Whichever comes first cancels the rest, or it would undo a later print's preparation.
+  const over = new AbortController();
+  const timers = [];
   const done = async () => {
-    window.removeEventListener("afterprint", done);
-    window.removeEventListener("focus", onFocus);
+    over.abort();
+    timers.forEach(clearTimeout);
     (await import("./print.js")).restoreAfterPrint();
   };
-  const onFocus = () => setTimeout(done, 1500);
-  window.addEventListener("afterprint", done);
-  setTimeout(() => window.addEventListener("focus", onFocus), 1000);
-  setTimeout(done, 60000);
+  const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+  window.addEventListener("afterprint", done, { signal: over.signal });
+  later(() => window.addEventListener("focus", () => later(done, 1500), { signal: over.signal }), 1000);
+  later(done, 60000);
 }
 
 // ---- keys, links, drops ----------------------------------------------------------------
@@ -435,10 +475,10 @@ document.addEventListener(
 
 document.addEventListener("click", (e) => {
   if (e.target.tagName === "IMG" && zoomable(e.target)) return zoomImage(e.target);
-  const a = e.target.closest("a[href]");
-  if (!a) return;
-  const href = a.getAttribute("href");
-  if (href.startsWith("#")) return;
+  // Links in an SVG (a Mermaid diagram's, say) use xlink:href, and image maps have <area>.
+  const a = e.target.closest("a, area");
+  const href = a?.getAttribute("href") ?? a?.getAttribute("xlink:href");
+  if (href == null || href.startsWith("#")) return;
   e.preventDefault();
   send({ t: "link", href });
 });

@@ -80,18 +80,43 @@ export function createEditor(parent, { doc, onChange, onScroll }) {
   return {
     view,
     getDoc: () => view.state.doc.toString(),
+    // Replaces only the part that differs, so the cursor and the scroll position stay put.
     setDoc(text) {
-      if (text === view.state.doc.toString()) return;
+      const old = view.state.doc.toString();
+      if (text === old) return;
+      let from = 0;
+      const shorter = Math.min(old.length, text.length);
+      while (from < shorter && old[from] === text[from]) from++;
+      let tail = 0;
+      while (tail < shorter - from && old[old.length - 1 - tail] === text[text.length - 1 - tail]) tail++;
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
+        changes: { from, to: old.length - tail, insert: text.slice(from, text.length - tail) },
         annotations: fromOutside.of(true),
       });
     },
     focus: () => view.focus(),
+    // The (0-based) source line at the top of the editor. scrollIntoView leaves 5 px above the line
+    // it was given, which must not count as being on the line before.
+    topLine() {
+      const block = view.lineBlockAtHeight(view.scrollDOM.getBoundingClientRect().top - view.documentTop + 6);
+      return view.state.doc.lineAt(block.from).number - 1;
+    },
     // Puts a (0-based) source line at the top of the editor.
     scrollToLine(line) {
       const pos = view.state.doc.line(Math.min(view.state.doc.lines, line + 1)).from;
       view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "start" }) });
+    },
+    // The same for entering edit mode: the cursor only moves if it would be out of sight.
+    showLine(line) {
+      const { doc, selection } = view.state;
+      const pos = doc.line(Math.min(doc.lines, line + 1)).from;
+      const cursor = doc.lineAt(selection.main.head).number - 1;
+      const inSight = cursor >= line && cursor <= line + 15;
+      view.dispatch({
+        selection: inSight ? undefined : { anchor: pos },
+        effects: line > 0 ? EditorView.scrollIntoView(pos, { y: "start" }) : [],
+      });
+      if (line === 0) view.scrollDOM.scrollTop = 0; // the very top, padding included
     },
     // Used by the context menu, which can't rely on the browser's own clipboard commands.
     getSelection: () => view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to),
