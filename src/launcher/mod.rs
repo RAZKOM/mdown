@@ -220,11 +220,7 @@ fn app_path() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let app = exe.with_file_name(APP);
     let full = std::fs::canonicalize(&app).map_err(|_| format!("{} not found next to the mdown command", app.display()))?;
-    // Windows canonicalize yields `\\?\C:\...`, which shell commands in the registry shouldn't contain.
-    Ok(match full.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
-        Some(plain) => PathBuf::from(plain),
-        None => full,
-    })
+    Ok(fsutil::plain_path(full))
 }
 
 #[cfg(test)]

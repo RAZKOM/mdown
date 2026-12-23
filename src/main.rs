@@ -88,22 +88,20 @@ const TIMING_SCRIPT: &str = r##"(() => {
 fn main() {
     #[cfg(feature = "debug-hooks")]
     let _ = START.set(Instant::now());
-    // LaunchServices may append `-psn_...`; real paths never start with a dash.
-    let files: Vec<PathBuf> = std::env::args()
+    let files: Vec<PathBuf> = std::env::args_os()
         .skip(1)
-        .filter(|a| !a.starts_with('-'))
+        .filter(|a| !a.to_string_lossy().starts_with("-psn_")) // LaunchServices may append one
         .filter_map(|a| std::fs::canonicalize(a).ok())
-        .map(strip_verbatim)
+        .map(fsutil::plain_path)
         .collect();
     run(files);
 }
 
-/// Windows canonicalize yields `\\?\C:\...`, which looks ugly and trips up child processes.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
-        _ => p,
-    }
+/// Whether the webview may load `url` as its page: only the app's own one, wherever in it the URL
+/// points. A document can hold things that navigate (a link inside an SVG, say), and any other
+/// page would run its scripts with the same access to the app, saving over the file included.
+fn is_app_page(url: &str) -> bool {
+    url.split('#').next().and_then(|page| page.strip_prefix(ORIGIN)) == Some("/index.html")
 }
 
 /// The title bar and window chrome follow the chosen theme; `None` means follow the OS.
@@ -172,6 +170,7 @@ fn open_viewer(
     let webview = builder
         .with_custom_protocol("mdown".into(), move |_, req| assets::respond(&doc, &doc_base, &root, req))
         .with_ipc_handler(move |req| handle_ipc(&ipc, req.body()))
+        .with_navigation_handler(|url| is_app_page(&url))
         // Dropped files arrive here with their real paths (the page only sees anonymous blobs).
         // Returning true keeps the webview from navigating to a dropped file.
         .with_drag_drop_handler(move |event| match event {
@@ -380,8 +379,8 @@ fn request_close(viewers: &HashMap<WindowId, Viewer>, proxy: &EventLoopProxy<Ev>
 
 fn close_viewer(viewers: &mut HashMap<WindowId, Viewer>, id: WindowId) {
     if let Some(v) = viewers.remove(&id) {
-        // A maximized window's size is the screen's, not a size worth restoring.
-        if !v.window.is_maximized() {
+        // A maximized or full-screen window's size is the screen's, and a minimized one has none.
+        if !v.window.is_maximized() && !v.window.is_minimized() && v.window.fullscreen().is_none() {
             let s = v.window.inner_size().to_logical::<f64>(v.window.scale_factor());
             config::save_size(s.width, s.height);
         }
@@ -396,7 +395,7 @@ fn open_path(
     path: PathBuf,
 ) {
     let Ok(file) = std::fs::canonicalize(path) else { return };
-    if let Some(v) = open_viewer(target, proxy, context, strip_verbatim(file)) {
+    if let Some(v) = open_viewer(target, proxy, context, fsutil::plain_path(file)) {
         viewers.insert(v.window.id(), v);
     }
 }
@@ -477,22 +476,69 @@ const OPENABLE: &[&str] = &[
     "pdf", "txt", "log", "csv", "tsv", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "glb", "gltf", "stl",
 ];
 
+/// Whether opening `target` just shows it. A macOS app (or installer, or workflow) is a folder with
+/// an extension, and opening one of those runs it.
+fn is_safe_to_open(target: &Path) -> bool {
+    let ext = target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    if target.is_dir() {
+        return !cfg!(target_os = "macos") || ext.is_none();
+    }
+    ext.is_some_and(|e| OPENABLE.contains(&e.as_str()))
+}
+
+fn is_external(href: &str) -> bool {
+    href.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)))
+}
+
 fn open_link(base: &Path, proxy: &EventLoopProxy<Ev>, href: &str) {
-    if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") {
-        let _ = open::that(href);
+    if is_external(href) {
+        let _ = open::that_detached(href);
         return;
     }
     // Relative link: a markdown file opens in its own window, a folder in the file manager.
     let rel = href.split(['#', '?']).next().unwrap_or("");
-    let Some(target) = assets::resolve_link(base, rel).map(strip_verbatim) else { return };
-    let ext = target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if target.is_dir() {
-        let _ = open::that(&target);
-    } else if is_markdown(&target) {
+    let Some(target) = assets::resolve_link(base, rel).map(fsutil::plain_path) else { return };
+    if is_markdown(&target) && target.is_file() {
         let _ = proxy.send_event(Ev::Open(target));
-    } else if OPENABLE.contains(&ext.as_str()) {
-        let _ = open::that(&target);
+    } else if target.is_dir() && is_safe_to_open(&target) {
+        // Explorer can take most of a second to answer, which would freeze the window.
+        std::thread::spawn(move || open::that_detached(&target));
+    } else if is_safe_to_open(&target) {
+        let _ = open::that_detached(&target);
     } else {
         reveal(&target);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_app_page_may_load() {
+        let at = |rest: &str| is_app_page(&format!("{ORIGIN}{rest}"));
+        assert!(at("/index.html") && at("/index.html#a-heading"));
+        assert!(!at("/a/page.html") && !at("/index.html?") && !at("/a/x#/index.html") && !at(".evil.example/index.html"));
+        assert!(!is_app_page("https://example.com/") && !is_app_page("about:blank"));
+    }
+
+    #[test]
+    fn external_links() {
+        assert!(is_external("https://example.com") && is_external("HTTP://EXAMPLE.COM") && is_external("mailto:a@b.c"));
+        assert!(!is_external("notes.md") && !is_external("file:///etc/passwd") && !is_external("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn links_never_run_programs() {
+        let dir = std::env::temp_dir().join(format!("mdown-openable-{}", std::process::id()));
+        let app = dir.join("Tool.app");
+        std::fs::create_dir_all(&app).unwrap();
+        assert!(is_safe_to_open(&dir));
+        assert_eq!(is_safe_to_open(&app), !cfg!(target_os = "macos"));
+        assert!(is_safe_to_open(Path::new("a.PDF")));
+        for name in ["run.bat", "run.exe", "run.command", "page.html", "script"] {
+            assert!(!is_safe_to_open(Path::new(name)), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

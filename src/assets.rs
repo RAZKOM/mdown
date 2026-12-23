@@ -46,7 +46,8 @@ pub fn respond(doc: &Path, base: &Path, root: &Path, req: Request<Vec<u8>>) -> R
     match path {
         "/doc" => match std::fs::read(doc) {
             Ok(b) => reply(StatusCode::OK, "text/plain; charset=utf-8", b),
-            Err(_) => reply(StatusCode::NOT_FOUND, "text/plain", &b"missing"[..]),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => reply(StatusCode::NOT_FOUND, "text/plain", &b"missing"[..]),
+            Err(e) => reply(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", e.to_string().into_bytes()),
         },
         "/meta" => {
             let meta = serde_json::json!({ "path": doc.display().to_string() });
@@ -161,6 +162,12 @@ mod tests {
         std::fs::write(dir.join(".git").join("config"), b"x").unwrap();
         assert_eq!(resolve(&dir, &sub, "../.git/config"), forbidden);
         assert_eq!(resolve(&dir, &sub, "../../mdown-resolve-test/secret.txt"), Ok(dir.join("secret.txt")));
+    }
+
+    #[test]
+    fn the_page_has_a_place_for_the_settings() {
+        let (_, html) = embedded::FILES.iter().find(|(p, _)| *p == "/index.html").unwrap();
+        assert!(std::str::from_utf8(html).unwrap().contains(HTML_STAMP));
     }
 
     #[test]

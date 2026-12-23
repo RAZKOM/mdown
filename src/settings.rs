@@ -28,9 +28,13 @@ pub fn file() -> Option<PathBuf> {
 fn read() -> Map<String, Value> {
     file()
         .and_then(|f| std::fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v.as_object().cloned())
+        .and_then(|b| parse(&b))
         .unwrap_or_default()
+}
+
+/// Some Windows editors put a byte-order mark in front of the text, which isn't valid JSON.
+fn parse(bytes: &[u8]) -> Option<Map<String, Value>> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).ok()
 }
 
 fn from_map(m: &Map<String, Value>) -> Settings {
@@ -101,6 +105,14 @@ mod tests {
     fn defaults_apply_when_missing_or_invalid() {
         let s = from_map(json!({ "theme": "neon", "width": 5, "zoom": 99 }).as_object().unwrap());
         assert_eq!((s.theme.as_str(), s.width.as_str(), s.zoom), ("system", "normal", 1.0));
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_an_error() {
+        let json = b"\xEF\xBB\xBF{ \"theme\": \"dark\" }";
+        assert_eq!(from_map(&parse(json).unwrap()).theme, "dark");
+        assert_eq!(from_map(&parse(&json[3..]).unwrap()).theme, "dark");
+        assert!(parse(b"{ nope").is_none());
     }
 
     #[test]

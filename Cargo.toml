@@ -40,7 +40,7 @@ debug-hooks = []
 dirs = "7.0.0"
 mime_guess = "2.0.5"
 notify = "8.2.1"
-open = "5.4.5"
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 percent-encoding = "2.3.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -55,6 +55,7 @@ panic = "abort"
 strip = true
 
 [target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 winreg = "0.56.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
